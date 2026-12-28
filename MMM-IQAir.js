@@ -1,30 +1,28 @@
 const AIR_QUALITY_MODULE_NAME = "MMM-IQAir";
 
+// Minutes. Every request counts towards the limits of the API key. A failed
+// request is also repeated after this time, not after the whole updateTime.
+const AIR_QUALITY_MIN_UPDATE_TIME = 5;
+
+// Minutes an update may be overdue before the module is dimmed.
+const AIR_QUALITY_STALE_AFTER = 60;
+
 Module.register(AIR_QUALITY_MODULE_NAME, {
     requiresVersion: "2.20.0",
 
     defaults: {
         key: '',
-        updateTime: 30, // in minutes
+        updateTime: 30, // in minutes, 5 at least
         isColored: false,
+        coordinates: null, // { lat, lon }; null: detected by IP
     },
 
     iconSvg: '',
 
     modName: AIR_QUALITY_MODULE_NAME,
 
-    units: {
-        "p2": "pm2.5",
-        "p1": "pm10",
-        "o3": "Ozone O3",
-        "n2": "Nitrogen dioxide NO2",
-        "s2": "Sulfur dioxide SO2",
-        "co": "Carbon monoxide CO"
-    },
-
     qualityList: {
         good: {
-            startPoints: 0,
             endPoints: 50,
             bgColor: '#a8e05f',
             imgColor: 'green',
@@ -32,7 +30,6 @@ Module.register(AIR_QUALITY_MODULE_NAME, {
             title: 'Good',
         },
         moderate: {
-            startPoints: 51,
             endPoints: 100,
             bgColor: '#fdd64b',
             imgColor: 'yellow',
@@ -40,7 +37,6 @@ Module.register(AIR_QUALITY_MODULE_NAME, {
             title: 'Moderate'
         },
         unhealthySensitive: {
-            startPoints: 101,
             endPoints: 150,
             bgColor: '#ff9b57',
             imgColor: 'orange',
@@ -48,7 +44,6 @@ Module.register(AIR_QUALITY_MODULE_NAME, {
             title: 'Unhealthy for sensitive groups'
         },
         unhealthy: {
-            startPoints: 151,
             endPoints: 200,
             bgColor: '#fe6a69',
             imgColor: 'red',
@@ -56,7 +51,6 @@ Module.register(AIR_QUALITY_MODULE_NAME, {
             title: 'Unhealthy'
         },
         veryUnhealthy: {
-            startPoints: 201,
             endPoints: 300,
             bgColor: '#a070b6',
             imgColor: 'purple',
@@ -64,8 +58,7 @@ Module.register(AIR_QUALITY_MODULE_NAME, {
             title: 'Very Unhealthy'
         },
         hazardous: {
-            startPoints: 301,
-            endPoints: 500,
+            endPoints: Infinity, // the index can exceed 500
             bgColor: '#a06a7b',
             imgColor: 'maroon',
             titleColor: '#573344',
@@ -73,119 +66,131 @@ Module.register(AIR_QUALITY_MODULE_NAME, {
         }
     },
 
-    imgNameTemplate: function(color) {
-        return `ic-face-${color}.svg`;
+    updateTimer: null,
+
+    // { city, country, aqius } of the last successful request
+    airData: null,
+
+    updatedAt: 0,
+
+    getStyles: function() {
+        return [this.file('public/style.css')];
     },
 
-    updateInterval: undefined,
-
-    airData: {},
-
     start: function() {
-        this.loadData();
-        this.initUpdateInterval();
+        if (!this.config.key) {
+            Log.error(`${this.modName}: set key to your IQAir API key`);
+            return;
+        }
+        this.requestData();
     },
 
     stop: function() {
-        this.clearUpdateInterval();
+        clearTimeout(this.updateTimer);
+    },
+
+    requestData: function() {
+        const { key, coordinates } = this.config;
+        this.sendSocketNotification('IQAIR_GET_DATA', {
+            identifier: this.identifier,
+            key,
+            lat: coordinates?.lat,
+            lon: coordinates?.lon,
+        });
+        this.scheduleRequest(this.getUpdateTime());
+        // Dims the module even if the server never answers.
+        if (this.airData && this.isStale()) {
+            this.updateDom();
+        }
+    },
+
+    scheduleRequest: function(minutes) {
+        clearTimeout(this.updateTimer);
+        this.updateTimer = setTimeout(() => this.requestData(), minutes * 60 * 1000);
+    },
+
+    // Minutes.
+    getUpdateTime: function() {
+        const requested = Number(this.config.updateTime) || this.defaults.updateTime;
+        return Math.max(requested, AIR_QUALITY_MIN_UPDATE_TIME);
+    },
+
+    socketNotificationReceived: function(notification, payload) {
+        if (payload?.identifier !== this.identifier) {
+            return;
+        }
+        if (notification === 'IQAIR_DATA') {
+            const { city, country, aqius } = payload;
+            this.airData = { city, country, aqius };
+            this.updatedAt = Date.now();
+            this.updateDom();
+        } else if (notification === 'IQAIR_ERROR') {
+            // Keep showing the last data.
+            this.scheduleRequest(AIR_QUALITY_MIN_UPDATE_TIME);
+            this.updateDom();
+        }
+    },
+
+    isStale: function(now = Date.now()) {
+        return now - this.updatedAt > (this.getUpdateTime() + AIR_QUALITY_STALE_AFTER) * 60 * 1000;
     },
 
     getDom: async function() {
         const wrapper = document.createElement("div");
         wrapper.className = `${this.modName}__wrapper`;
+        if (!this.airData) {
+            return wrapper;
+        }
 
-        wrapper.innerHTML = await this.getAirQualityContent();
+        // The texts come from the API, so they must not be inserted as HTML.
+        const { aqius, city, country } = this.airData;
+        const qualityItem = this.getCurrentStatus(aqius);
+        const createElement = (tag, name, text = '') => {
+            const element = document.createElement(tag);
+            element.className = `${this.modName}__${name}`;
+            element.textContent = text;
+            return element;
+        };
 
+        const container = document.createElement("div");
+        container.className = this.getContainerClasses();
+        container.style.cssText = this.getContainerStyles(qualityItem);
+
+        const icon = createElement("div", "icon");
+        icon.innerHTML = await this.getIconSVG(qualityItem.imgColor);
+        const qualityBlock = createElement("div", "quality-block");
+        qualityBlock.append(icon, createElement("h2", "number", aqius));
+
+        container.append(
+            createElement("h1", "title", qualityItem.title),
+            qualityBlock,
+            createElement("div", "location", `${city} ${country}`)
+        );
+        wrapper.appendChild(container);
         return wrapper;
     },
 
-    getAirQualityContent: async function() {
-        const { aqius, mainus, city, country } = this.airData;
-        const qualityItem = this.getCurrentStatus(aqius);
-
-        if (!qualityItem) {
-            return '';
-        }
-
-        return `
-        <link rel="stylesheet" href="${this.modName}/style.css">
-
-        <div class="${this.getContainerClasses()}" style="${this.getContainerStyles(qualityItem)}">
-          <h1 class="${this.modName}__title">${qualityItem.title}</h1>
-
-          <div  class="${this.modName}__quality-block">
-              <div class="${this.modName}__icon">${await this.getIconSVG(qualityItem.imgColor)}</div>
-              <h2 class="${this.modName}__number">${aqius}</h2>
-          </div>
-
-          <div class="${this.modName}__location">
-              ${city} ${country}
-          </div>
-        </div>
-    `;
-    },
-
-    loadData: async function() {
-        const {lat, lon} = this.config.coordinates || {};
-
-        try {
-            const res = await fetch(`/air-quality?key=${this.config.key}&lat=${lat}&lon=${lon}`);
-            const resBody = await res.json();
-            const { current, city, country } = resBody.data;
-            const { pollution } = current;
-            this.airData = {
-				city, country,
-                aqius: pollution.aqius,
-                mainus: pollution.mainus
-            };
-        } catch (err) {
-            this.airData = {};
-            console.error(err);
-        }
-
-        this.updateDom();
-    },
-
-    getUpdateIntervalTime: function() {
-        return this.config.updateTime * 1000 * 60;
-    },
-
-    initUpdateInterval: function() {
-        this.clearUpdateInterval();
-
-        this.updateInterval = setTimeout(async () => {
-            await this.loadData();
-            this.initUpdateInterval();
-        }, this.getUpdateIntervalTime());
-    },
-
-    clearUpdateInterval: function() {
-        if (!!this.updateInterval) {
-            clearInterval(this.updateInterval);
-            this.updateInterval = null;
-        }
-    },
-
     getCurrentStatus: function(pollutionLevel) {
-        return Object.values(this.qualityList).find(qualityItem => (
-            qualityItem.startPoints <= pollutionLevel && pollutionLevel <= qualityItem.endPoints
-        ));
+        return Object.values(this.qualityList).find(({ endPoints }) => pollutionLevel <= endPoints);
     },
 
     getIconSVG: async function(svgKey) {
         try {
-            const responseData = await fetch(`/${this.modName}/ic-face-${svgKey}.svg`);
-            this.iconSvg = await responseData.text();
+            const response = await fetch(`/${this.modName}/ic-face-${svgKey}.svg`);
+            if (!response.ok) {
+                throw new Error(`Response status: ${response.status}`);
+            }
+            return await response.text();
         } catch (e) {
-            console.error(e);
+            Log.error(e);
+            return '';
         }
-
-        return this.iconSvg;
     },
 
     getContainerClasses: function() {
         const coloredClass = this.config.isColored ? `${this.modName}__container--colored` : '';
-        return `${this.modName}__container ${coloredClass}`;
+        const staleClass = this.isStale() ? `${this.modName}__container--stale` : '';
+        return `${this.modName}__container ${coloredClass} ${staleClass}`;
     },
 
 	getContainerStyles: function(qualityItem) {
