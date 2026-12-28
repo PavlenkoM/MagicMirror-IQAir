@@ -11,7 +11,7 @@ Based on data from [IQAir](https://www.iqair.com).
 
 ## Installation
 1. Install and configure [MagicMirror](https://docs.magicmirror.builders).
-2. Navigate into your MagicMirror's `modules` folder and execute `git clone https://github.com/PavlenkoM/MMM-air-quality.git`
+2. Navigate into your MagicMirror's `modules` folder and execute `git clone https://github.com/PavlenkoM/MagicMirror-IQAir.git MMM-IQAir`. The folder must be named `MMM-IQAir`.
 3. To use this module, add it to the modules array in the `config/config.js` file:
 ````javascript
 modules: [
@@ -33,6 +33,11 @@ If widget should be configured to different location should be added config `coo
 | Option | Description | Type | Required |
 | --- | --- | --- | --- |
 | `key` | API key from [https://www.iqair.com/commercial/air-quality-monitors/airvisual-platform/api](https://www.iqair.com/commercial/air-quality-monitors/airvisual-platform/api) | string | ✔️ |
+| `updateTime` | Minutes between updates, `30` by default and `5` at least. A failed update is repeated after 5 minutes | number |  |
 | `isColored` | Enable colored schema for widget view | boolean |  |
 | `coordinates` | Object with coordinates `{ lat: 00.00000, lon: 00.00000 }` | `{[key: 'lat' \| 'lon']: number }` |  |
 
+When updates keep failing, the module shows the last data and is dimmed once an update is an hour overdue. The reason is in MagicMirror's log.
+
+## Development
+`node --test` runs the tests. They need neither MagicMirror nor an API key.

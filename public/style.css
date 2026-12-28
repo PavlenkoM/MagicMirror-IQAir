@@ -49,3 +49,7 @@
 .MMM-IQAir__location {
   font-size: 20px;
 }
+
+.MMM-IQAir__container--stale {
+  opacity: 0.4;
+}
