@@ -41,3 +41,6 @@ When updates keep failing, the module shows the last data and is dimmed once an 
 
 ## Development
 `node --test` runs the tests. They need neither MagicMirror nor an API key.
+
+## License
+[MIT](LICENSE.md)
